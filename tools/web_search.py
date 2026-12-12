@@ -16,7 +16,7 @@ async def web_search(
         api_key = os.environ.get("EXA_API_KEY")
         if not api_key:
             print("[web_search] EXA_API_KEY is not set; returning empty results", flush=True)
-            return {"results": [], "query": query, "total_results": 0}
+            return _failed(query, "EXA_API_KEY is not set")
 
         payload: dict = {
             "query": query,
@@ -62,7 +62,13 @@ async def web_search(
             f"[web_search] Exa HTTP {e.response.status_code}: {body!r}",
             flush=True,
         )
-        return {"results": [], "query": query, "total_results": 0}
+        return _failed(query, f"Exa HTTP {e.response.status_code}")
     except Exception as e:
         print(f"[web_search] {type(e).__name__}: {e}", flush=True)
-        return {"results": [], "query": query, "total_results": 0}
+        return _failed(query, type(e).__name__)
+
+
+def _failed(query: str, error: str) -> dict:
+    # Same shape as a search with no hits, plus "error" so callers can tell
+    # a failed search from an empty one.
+    return {"results": [], "query": query, "total_results": 0, "error": error}

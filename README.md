@@ -80,8 +80,10 @@ patterns (SSE and Streamable HTTP) and two different tool scopes
 
 Searches the live web via Exa AI and returns structured results
 with title, URL, summary, and publication date. Use when the
-research query requires current, real-world web sources. Returns
-an empty results array on failure, never throws.
+research query requires current, real-world web sources. Never
+throws: on failure it returns an empty results array plus an
+`error` field, so callers can tell a failed search from one that
+found nothing.
 
 | Parameter | Type | Default | Notes |
 |---|---|---|---|
@@ -98,7 +100,9 @@ an empty results array on failure, never throws.
   "total_results": 4
 }
 ```
-Returns `results: []` on failure, never throws.
+On failure (Exa error, timeout, missing `EXA_API_KEY`) it returns
+`results: []` with an `error` field, e.g. `"error": "Exa HTTP 429"`.
+A search that found nothing has no `error` field.
 
 ---
 
@@ -205,13 +209,30 @@ on the server. Missing or invalid keys return HTTP 401.
 
 ## Rate Limits
 
-`POST /mcp` is limited to **10 requests per IP address per hour**.
-Exceeding the limit returns HTTP 429. `GET /health` is not
-rate-limited.
+`POST /mcp` has two sliding one-hour limits. Which one applies
+depends on the `X-API-Key` header:
 
-**Note:** one search generates 4-5 `/mcp` calls internally (MCP
-handshake + one tool call per subtask), so this limit allows
-approximately 2 complete Quick searches per hour.
+| Caller | Limit | Variable (default) |
+|---|---|---|
+| Valid `X-API-Key` | One shared ceiling for the key, from any IP | `API_KEY_RATE_LIMIT_MAX` (`1000`) |
+| Missing or wrong key | Per IP address | `RATE_LIMIT_MAX` (`10`) |
+
+Exceeding either returns HTTP 429. Callers without a valid key also
+get HTTP 401 while under their limit, so the per-IP limit only
+throttles probing. `GET /health` is not rate-limited. Counts are kept
+in memory and reset when the server restarts.
+
+The key's ceiling is separate because the
+[web-research-hub](https://github.com/Paul-Orlando/web-research-hub)
+backend makes every call for every demo visitor from one IP. Under a
+per-IP limit, all visitors shared 10 calls an hour. A search there
+makes 2 calls per subtask (MCP handshake + `web_search`): 4 for
+Quick, 6–8 for Standard, up to 12 for Deep. A PDF or DOCX export
+makes 1 more.
+
+**The live demo also limits each visitor to 3 searches per hour.**
+That limit lives in the web-research-hub backend (`DEMO_SEARCH_LIMIT`),
+not here, because only the backend can tell visitors apart.
 
 This is a portfolio demonstration server. To remove these limits,
 clone the repo and deploy your own instance with your own API keys.
@@ -225,7 +246,8 @@ clone the repo and deploy your own instance with your own API keys.
 | `EXA_API_KEY` | ✅ | Exa AI API key — get one at [exa.ai](https://exa.ai) |
 | `MCP_API_KEY` | ✅ | Secret key callers must pass as `X-API-Key` header |
 | `CORS_ORIGIN_REGEX` | optional | Regex for allowed origins. Default: `https://.*\.vercel\.app` |
-| `RATE_LIMIT_MAX` | optional | Max `POST /mcp` requests per IP per hour. Default: `10`. Raise it for local evals. |
+| `RATE_LIMIT_MAX` | optional | Max `POST /mcp` requests per IP per hour for callers without a valid key. Default: `10` |
+| `API_KEY_RATE_LIMIT_MAX` | optional | Max `POST /mcp` requests per hour for callers with the valid key, from any IP. Default: `1000`. Raise it for local evals |
 
 ---
 
@@ -256,6 +278,16 @@ Verify it's running:
 curl http://localhost:8000/health
 # {"status":"ok","tools":["web_search","fetch_url","calculate","export_report"]}
 ```
+
+### Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+The tests cover the auth and rate-limit gateway and `web_search`'s
+failure reporting. Exa is mocked, so no API keys are needed.
 
 ---
 
@@ -326,7 +358,7 @@ this purpose.
 
 | Repo | Pattern | Stack |
 |---|---|---|
-| [web-research-hub](https://github.com/Paul-Orlando/web-research-hub) | Hierarchical 3-Agent Pipeline | Next.js · FastAPI · OpenRouter · Gemini 2.5 Flash · Exa AI |
+| [web-research-hub](https://github.com/Paul-Orlando/web-research-hub) | Hierarchical 3-Agent Pipeline | Next.js · FastAPI · OpenRouter · Gemini 3.8 Flash · Exa AI |
 | [pinecone-mcp-server](https://github.com/Paul-Orlando/pinecone-mcp-server) | Custom MCP Server · Agentic RAG | Node.js · TypeScript · Pinecone · SSE |
 | [n8n-mcp-server-agentic-rag](https://github.com/Paul-Orlando/n8n-mcp-server-agentic-rag) | Agentic RAG + MCP Client | Node.js · Express · Pinecone · Gemini Flash 2.5 |
 

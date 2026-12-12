@@ -1,3 +1,4 @@
+import hmac
 import os
 import time
 from collections import defaultdict, deque
@@ -24,7 +25,34 @@ MCP_API_KEY = os.getenv("MCP_API_KEY")
 
 _RATE_LIMIT_STORE: dict[str, deque] = defaultdict(deque)
 _WINDOW_SECONDS = 3600
+# Callers without a valid X-API-Key: limited per IP.
 _MAX_REQUESTS = int(os.getenv("RATE_LIMIT_MAX", "10"))
+# Callers with the valid key (e.g. the web-research-hub backend, whose calls
+# for every demo visitor come from one IP): one shared, much higher ceiling.
+_API_KEY_MAX_REQUESTS = int(os.getenv("API_KEY_RATE_LIMIT_MAX", "1000"))
+_API_KEY_BUCKET = "api-key"
+
+
+def _has_valid_key(api_key: Optional[str]) -> bool:
+    return bool(api_key and MCP_API_KEY) and hmac.compare_digest(api_key, MCP_API_KEY)
+
+
+def _over_limit(bucket: str, limit: int) -> bool:
+    """Sliding one-hour window; records the request if it is allowed."""
+    now = time.monotonic()
+    timestamps = _RATE_LIMIT_STORE[bucket]
+    while timestamps and timestamps[0] < now - _WINDOW_SECONDS:
+        timestamps.popleft()
+    print(f"[rate-limit] {bucket}, request count: {len(timestamps)}", flush=True)
+    if len(timestamps) >= limit:
+        print(
+            f"[rate-limit] 429 for {bucket}, request count: {len(timestamps)} "
+            f"(limit {limit}/hour)",
+            flush=True,
+        )
+        return True
+    timestamps.append(now)
+    return False
 
 
 class MCPGatewayMiddleware(BaseHTTPMiddleware):
@@ -36,33 +64,29 @@ class MCPGatewayMiddleware(BaseHTTPMiddleware):
                 if forwarded_for
                 else (request.client.host if request.client else None) or "unknown"
             )
-            now = time.monotonic()
-            timestamps = _RATE_LIMIT_STORE[ip]
-            while timestamps and timestamps[0] < now - _WINDOW_SECONDS:
-                timestamps.popleft()
-            print(f"[rate-limit] IP: {ip}, request count: {len(timestamps)}", flush=True)
-            if len(timestamps) >= _MAX_REQUESTS:
-                print(
-                    f"[rate-limit] 429 for IP: {ip}, request count: {len(timestamps)} "
-                    f"(limit {_MAX_REQUESTS}/hour)",
-                    flush=True,
-                )
+            api_key = request.headers.get("X-API-Key")
+            authenticated = _has_valid_key(api_key)
+
+            if authenticated:
+                bucket, limit = _API_KEY_BUCKET, _API_KEY_MAX_REQUESTS
+            else:
+                bucket, limit = f"IP: {ip}", _MAX_REQUESTS
+
+            if _over_limit(bucket, limit):
                 return JSONResponse(
                     status_code=429,
                     content={
                         "error": "Rate limit exceeded.",
                         "message": (
                             "This is a portfolio demonstration server "
-                            f"limited to {_MAX_REQUESTS} requests per hour. Clone the repo and "
+                            f"limited to {limit} requests per hour. Clone the repo and "
                             "deploy your own instance: "
                             "github.com/Paul-Orlando/web-research-hub-mcp-server"
                         ),
                     },
                 )
-            timestamps.append(now)
 
-            api_key = request.headers.get("X-API-Key")
-            if not api_key or api_key != MCP_API_KEY:
+            if not authenticated:
                 if not api_key:
                     reason = "missing X-API-Key"
                 elif not MCP_API_KEY:
